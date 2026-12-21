@@ -6,7 +6,7 @@ CameraFacingAttack 是一个面向 Windows 64 位版《Monster Hunter World》�
 
 运行本插件无需安装 SharpPluginLoader 或 .NET。本项目的目的之一，是为希望使用 Stracker’s Loader 原生插件的玩家提供这一功能。
 
-> 当前版本为 **0.1.1**。已核对的游戏构建号为 **421810**。其他游戏版本的兼容性有待验证。
+> 当前版本为 **0.1.2**。已核对的游戏构建号为 **421810**。其他游戏版本的兼容性有待验证。
 >
 > Windows x64 native plugin for Monster Hunter World. While a configured attack key is held, the local player's horizontal facing follows the camera. Loaded by Stracker’s Loader. Default toggle key is F6.
 
@@ -43,7 +43,7 @@ CameraFacingAttack 是一个面向 Windows 64 位版《Monster Hunter World》�
 
 - 如果现有环境已经可以通过 Stracker’s Loader 正常加载原生 DLL 插件，通常只需添加本插件的两个文件。
 - 本插件运行时无需 SharpPluginLoader、.NET SDK、.NET Desktop Runtime、Zig 或 Visual Studio。
-- Zig 和 MinHook 属于源码构建依赖。MinHook 已编入成品，玩家无需另外安装它。
+- Zig 是源码构建依赖。MinHook 用于模拟其他插件挂钩的兼容性测试，0.1.2 的发布 DLL 不依赖 MinHook。
 - 若 Stracker’s Loader 自身提示缺少运行库，请按照它的官方安装说明处理。仅添加本插件无法修复加载器本身的启动问题。
 
 ## 安装
@@ -52,7 +52,7 @@ CameraFacingAttack 是一个面向 Windows 64 位版《Monster Hunter World》�
 
 1. 完全退出游戏。
 2. 确认 Stracker’s Loader 已安装并能正常工作。
-3. 打开 [Releases 下载页](https://github.com/thy990316/MHW-CameraFacingAttack/releases/latest)，下载 `MHW-CameraFacingAttack-v0.1.1.zip`。
+3. 打开 [Releases 下载页](https://github.com/thy990316/MHW-CameraFacingAttack/releases/latest)，下载 `MHW-CameraFacingAttack-v0.1.2.zip`。
 4. 解压，将压缩包内的 `nativePC` 文件夹合并到**包含 `MonsterHunterWorld.exe` 的游戏根目录**。
 5. 启动游戏，进入存档。默认状态为开启，聊天框会显示一次启动状态提示。
 
@@ -102,7 +102,7 @@ GitHub 自动生成的 `Source code (zip)` 是源码下载。需要直接安装�
 
 提示使用游戏自己的本机聊天框显示接口，插件没有调用向队友发送聊天文本的接口。消息的排队、动画和消失时间由游戏控制。
 
-0.1.1 已调整通知分组，修复快速切换时后续提示可能被游戏重复过滤的问题。切换功能状态会立即生效，提示可能随游戏的消息队列稍后显示。
+0.1.1 已调整通知分组，修复快速切换时后续提示可能被游戏重复过滤的问题。0.1.2 改用游戏虚函数分发表接入更新，修复与同样挂钩更新函数的插件并用时出现的初始化竞态。切换功能状态会立即生效，提示可能随游戏的消息队列稍后显示。
 
 ## 配置文件
 
@@ -231,7 +231,7 @@ NotifyOnLoad=0
 - **键鼠输入**。当前版本直接检测 Windows 键盘、鼠标实体按键。原生手柄按钮尚未实现。通过 Steam Input 映射成键鼠的组合也尚未完整验证。
 - **窗口焦点**。游戏不在前台时，不响应开关快捷键或转向。切回游戏后恢复处理。
 - **菜单与聊天输入**。可见鼠标光标检查只能减少部分误触，插件没有完整识别全部游戏菜单和聊天输入状态。尽量使用不会在正常输入时碰到的开关按键。
-- **其他 Mod**。修改同一更新函数或角色朝向的插件可能互相影响。没有完成全部 Mod 的兼容性验证。
+- **其他 Mod**。0.1.2 使用 `sMhMain` 虚函数分发表接入，保留游戏更新函数入口处由其他插件安装的内联挂钩。已针对加载顺序和交错初始化进行回归测试，但这不保证与所有 Mod 兼容。修改同一虚函数分发表或角色朝向的插件仍可能互相影响。
 - **参考插件**。如果安装了提供同样功能的 `ModFocusMHW`，建议停用其中一个，避免两个插件同时修改角色朝向。其他功能的 Mod 可按各自需要保留。
 - **联机环境**。尚未完成联机兼容性测试，建议先在训练场或单人环境验证。状态提示只在本机显示，角色朝向仍由游戏按照自身规则处理和同步。
 - **游戏运行中的更新**。替换磁盘上的 DLL 后，旧版仍可能留在游戏进程中。请完整退出并重新启动游戏。
@@ -343,11 +343,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Get-Dependenci
 
 ```text
 dist/CameraFacingAttack.dll
-artifacts/MHW-CameraFacingAttack-v0.1.1.zip
-artifacts/MHW-CameraFacingAttack-v0.1.1.sha256
+artifacts/MHW-CameraFacingAttack-v0.1.2.zip
+artifacts/MHW-CameraFacingAttack-v0.1.2.sha256
 ```
 
-0.1.1 在本地通过了 1,888 项核心检查、MinHook x64 挂钩测试，以及 217 项集成检查。集成测试覆盖快速开关、通知参数、配置重载与错误恢复等行为，不能替代所有游戏内场景的实机测试。
+0.1.2 在本地通过了 1,888 项核心检查、MinHook x64 挂钩测试，以及四种加载顺序的 910 项集成检查。集成测试覆盖快速开关、通知参数、配置重载与错误恢复等行为，不能替代所有游戏内场景的实机测试。
 
 更多实现、验证和发布细节见 [开发说明](docs/DEVELOPMENT.md)。
 
@@ -370,7 +370,7 @@ docs/                       开发说明
 
 - [Focus Mode for MH World](https://www.nexusmods.com/monsterhunterworld/mods/8429)，作者 **KhogaFTW**。本项目的功能参考。
 - [SharpPluginLoader](https://github.com/Fexty12573/SharpPluginLoader)，作者 **Fexty**。公开的游戏结构、函数签名和消息接口资料为实现提供了参考。相关 MIT 许可已保留。
-- [MinHook](https://github.com/TsudaKageyu/minhook)，作者 **Tsuda Kageyu** 及其贡献者。用于原生函数挂钩，相关 BSD 许可及 HDE 声明已保留。
+- [MinHook](https://github.com/TsudaKageyu/minhook)，作者 **Tsuda Kageyu** 及其贡献者。用于兼容性测试中的独立内联挂钩，相关 BSD 许可及 HDE 声明已保留。
 - [Stracker’s Loader](https://www.nexusmods.com/monsterhunterworld/mods/1982)。用于加载本插件。
 
 详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [licenses](licenses/)。

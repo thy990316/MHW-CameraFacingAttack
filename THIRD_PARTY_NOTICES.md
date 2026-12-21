@@ -6,7 +6,7 @@
 - Version — v1.3.4
 - Copyright — Tsuda Kageyu and contributors. HDE portions include notices for Vyacheslav Patkov.
 - License — BSD-style licenses supplied by upstream.
-- Use — Native x64 inline hooks. The selected MinHook sources are compiled into CameraFacingAttack.dll.
+- Use — Native x64 inline hooks in compatibility test fixtures. Version 0.1.2 no longer compiles MinHook into CameraFacingAttack.dll.
 - License copies — `third_party/minhook-1.3.4/LICENSE.txt` and `licenses/MinHook-LICENSE.txt`.
 
 The public source repository includes MinHook headers, sources, README, AUTHORS and the original license. Upstream build outputs and project metadata are omitted. License notices in the included sources are retained.

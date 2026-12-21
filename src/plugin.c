@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core.h"
-#include "MinHook.h"
 
 // The test-only build reads synthetic key states from its host. Release builds contain
 // none of these hooks and always use Windows input and foreground checks.
@@ -19,7 +18,7 @@ static SHORT test_key_state(int key) {
 }
 #define GetAsyncKeyState test_key_state
 #endif
-#define CFA_VERSION "0.1.1"
+#define CFA_VERSION "0.1.2"
 #define CFA_MAX_FILE (64*1024)
 
 typedef void (__fastcall *UpdateFn)(void *);
@@ -33,7 +32,8 @@ static unsigned char *g_image;
 static size_t g_image_size;
 static Section g_sections[32];
 static size_t g_section_count;
-static Singleton g_singletons[]={{"sPlayer",NULL},{"sMhCamera",NULL},{"sChat",NULL}};
+static Singleton g_singletons[]={{"sPlayer",NULL},{"sMhCamera",NULL},{"sChat",NULL},{"sMhMain",NULL}};
+#define CFA_SINGLETON_COUNT (sizeof(g_singletons)/sizeof(g_singletons[0]))
 static UpdateFn g_original_update;
 static FindPlayerFn g_find_player;
 static DisplayMessageFn g_display_message;
@@ -44,10 +44,10 @@ static FILETIME g_config_stamp;
 static wchar_t g_config_path[32768], g_log_path[32768];
 static HANDLE g_log=INVALID_HANDLE_VALUE;
 static SRWLOCK g_log_lock=SRWLOCK_INIT;
-static volatile LONG g_in_update;
+static volatile LONG g_in_update, g_received_update;
 
 static const char g_default_ini[]=
-    "; CameraFacingAttack 0.1.1 | UTF-8\r\n"
+    "; CameraFacingAttack 0.1.2 | UTF-8\r\n"
     "; Place this file beside CameraFacingAttack.dll in nativePC\\plugins.\r\n"
     "; Saved changes reload automatically within one second. EnabledOnStartup applies at launch only.\r\n"
     "[CameraFacingAttack]\r\n"
@@ -139,7 +139,7 @@ static void *find_unique(const char *text, intptr_t adjustment, size_t *matches)
     return *matches==1 && in_image(result,16) && executable((void *)result) ? (void *)result : NULL;
 }
 static int all_singletons_found(void) {
-    for (size_t i=0; i<3; ++i) if (!InterlockedCompareExchangePointer(&g_singletons[i].slot,NULL,NULL)) return 0;
+    for (size_t i=0; i<CFA_SINGLETON_COUNT; ++i) if (!InterlockedCompareExchangePointer(&g_singletons[i].slot,NULL,NULL)) return 0;
     return 1;
 }
 // Singleton pointers live in the writable game image. Identify their class using the engine's
@@ -163,7 +163,7 @@ static void discover_singletons(void) {
             if (cached.State!=MEM_COMMIT || (cached.Protect&(PAGE_GUARD|PAGE_NOACCESS))) continue;
             char name[48];
             if (!object_name((void *)candidate,name)) continue;
-            for (size_t i=0; i<3; ++i) {
+            for (size_t i=0; i<CFA_SINGLETON_COUNT; ++i) {
                 if (!strcmp(name,g_singletons[i].name) &&
                     InterlockedCompareExchangePointer(&g_singletons[i].slot,section->base+o,NULL)==NULL) {
                     log_line("Resolved %s at global RVA 0x%llx (object %p).",name,
@@ -295,6 +295,8 @@ static void update_facing(void *player) {
     }
 }
 static void __fastcall hooked_update(void *main) {
+    if (InterlockedCompareExchange(&g_received_update,1,0)==0)
+        log_line("First game update received through sMhMain virtual dispatch.");
     // Avoid updating shared plugin state on a reentrant/parallel engine call.
     if (InterlockedCompareExchange(&g_in_update,1,0)==0) {
         ULONGLONG now=GetTickCount64();
@@ -321,6 +323,50 @@ static void __fastcall hooked_update(void *main) {
         InterlockedExchange(&g_in_update,0);
     }
     g_original_update(main);
+}
+// sMain::move is vtable[6] in the published engine layout. The 421810 runtime
+// identifies this concrete object as sMhMain. Changing its virtual dispatch slot leaves
+// the update function's bytes intact, including inline hooks owned by other plugins.
+static int install_update_dispatch(HMODULE module, void *resolved_update) {
+    void *main=get_singleton(3);
+    uintptr_t vtable=0;
+    if (!main || !read_mem(main,&vtable,sizeof(vtable)) || !in_image(vtable,7*sizeof(void *))) {
+        log_line("sMhMain vtable could not be validated. Update dispatch not installed.");
+        return 0;
+    }
+    void *volatile *slot=(void *volatile *)(vtable+6*sizeof(void *));
+    void *expected=NULL;
+    if (!read_mem((const void *)slot,&expected,sizeof(expected)) || expected!=resolved_update) {
+        log_line("sMhMain::move slot differs from the uniquely resolved update function. Update dispatch not installed.");
+        return 0;
+    }
+    HMODULE pinned=NULL;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,(LPCWSTR)(uintptr_t)module,&pinned)) {
+        log_line("Could not pin plugin module. Update dispatch not installed.");
+        return 0;
+    }
+    DWORD old_protection=0, ignored=0;
+    if (!VirtualProtect((void *)slot,sizeof(void *),PAGE_READWRITE,&old_protection)) {
+        log_line("Could not change vtable slot protection. Update dispatch not installed.");
+        return 0;
+    }
+    g_original_update=(UpdateFn)expected;
+    void *previous=InterlockedCompareExchangePointer(slot,(void *)hooked_update,expected);
+    int installed=previous==expected;
+    int restored=VirtualProtect((void *)slot,sizeof(void *),old_protection,&ignored)!=0;
+    if (!restored) {
+        if (installed) InterlockedCompareExchangePointer(slot,expected,(void *)hooked_update);
+        VirtualProtect((void *)slot,sizeof(void *),old_protection,&ignored);
+        log_line("Could not restore vtable protection. This plugin's update dispatch was rolled back.");
+        return 0;
+    }
+    if (!installed) {
+        log_line("Another writer changed sMhMain::move during installation. Its slot was preserved.");
+        return 0;
+    }
+    log_line("Virtual update dispatch active at RVA 0x%llx. Original update and other plugins' inline hooks are preserved.",
+        (unsigned long long)((unsigned char *)slot-g_image));
+    return 1;
 }
 static int initialize_paths(HMODULE module) {
     DWORD n=GetModuleFileNameW(module,g_config_path,32768);
@@ -363,22 +409,15 @@ static DWORD WINAPI bootstrap(void *parameter) {
         (unsigned long long)((unsigned char *)update-g_image),(unsigned long long)((unsigned char *)find-g_image),
         (unsigned long long)((unsigned char *)display-g_image));
     g_find_player=(FindPlayerFn)find; g_display_message=(DisplayMessageFn)display;
-    MH_STATUS status=MH_Initialize();
-    if (status!=MH_OK && status!=MH_ERROR_ALREADY_INITIALIZED) { log_line("MinHook initialization failed (%d).",status); return 0; }
-    status=MH_CreateHook(update,(void *)hooked_update,(void **)&g_original_update);
-    if (status!=MH_OK) { log_line("Update hook creation failed (%d). No hook enabled.",status); return 0; }
-    // Pin this module before making game code point into it. Removal takes effect after restart.
-    HMODULE pinned=NULL;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,(LPCWSTR)(uintptr_t)module,&pinned)) {
-        MH_RemoveHook(update); log_line("Could not pin plugin module. No hook enabled."); return 0;
-    }
-    status=MH_EnableHook(update);
-    if (status!=MH_OK) { MH_RemoveHook(update); log_line("Update hook activation failed (%d).",status); return 0; }
-    log_line("Game update hook active. Waiting for engine singletons.");
+    log_line("Waiting for engine singletons before installing virtual update dispatch.");
     deadline=GetTickCount64()+180000;
     do {
         discover_singletons();
-        if (all_singletons_found()) { log_line("Engine singletons ready. Awaiting a loaded local player."); return 0; }
+        if (all_singletons_found()) {
+            if (install_update_dispatch(module,update))
+                log_line("Engine singletons ready. Awaiting a loaded local player.");
+            return 0;
+        }
         Sleep(1000);
     } while (GetTickCount64()<deadline);
     log_line("Timed out discovering engine singletons. The feature stays inactive while required objects are unavailable.");

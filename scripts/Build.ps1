@@ -21,7 +21,7 @@ try {
         & .\build\minhook_tests.exe
         if ($LASTEXITCODE -ne 0) { throw 'MinHook integration failed.' }
     }
-    & $compiler @common -shared -static src/core.c src/plugin.c @hookSources -luser32 -o $dllOutput
+    & $compiler @common -shared -static src/core.c src/plugin.c -luser32 -o $dllOutput
     if ($LASTEXITCODE -ne 0) { throw 'Plugin compilation failed.' }
     Write-Output "Built $dllOutput"
 } finally { Pop-Location }
